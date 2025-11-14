@@ -1,85 +1,45 @@
-import streamlit as st
+import gradio as gr
 import torch
 from torchvision import transforms, models
 from PIL import Image, ImageDraw
 import torch.nn.functional as F
-from streamlit_lottie import st_lottie
-import requests
 import numpy as np
 import cv2
+import os
+import requests
 
-# =============================
-# PAGE CONFIG
-# =============================
-st.set_page_config(
-    page_title="Deepfake Detector PRO",
-    page_icon="🕵️‍♂️",
-    layout="wide"
-)
+# -----------------------------
+# MODEL LOAD (cached)
+# -----------------------------
+def load_model():
+    device = torch.device("cpu")
+    model = models.resnet18(weights=None)
+    num_features = model.fc.in_features
+    model.fc = torch.nn.Linear(num_features, 2)
 
-# =============================
-# BACKGROUND IMAGE
-# =============================
-page_bg = """
-<style>
-[data-testid="stAppViewContainer"] > .main {
-    background-image: url("https://images.unsplash.com/photo-1526378722446-4a122118538d?auto=format&fit=crop&w=1500&q=80");
-    background-size: cover;
-    background-position: center;
-    background-attachment: fixed;
-}
-[data-testid="stHeader"] {
-    background: rgba(0,0,0,0);
-}
-</style>
-"""
-st.markdown(page_bg, unsafe_allow_html=True)
+    model.load_state_dict(torch.load("mini_deepfake_model.pth", map_location=device))
+    model.eval()
+    return model
 
-# =============================
-# LOTTIE ANIMATION
-# =============================
-def load_lottie(url):
-    r = requests.get(url)
-    if r.status_code != 200:
-        return None
-    return r.json()
-
-lottie_ai = load_lottie("https://assets10.lottiefiles.com/packages/lf20_tnrzlN.json")
-
-# =============================
-# TITLE
-# =============================
-st.markdown("<h1 style='text-align:center;color:#00E5FF;text-shadow:0px 0px 10px black;'>🕵️‍♂️ Deepfake Detector PRO+</h1>",
-            unsafe_allow_html=True)
-st_lottie(lottie_ai, height=200)
-
-# =============================
-# INFO SECTION
-# =============================
-st.markdown("""
-<div style="
-background-color:rgba(0,0,0,0.6);
-padding:20px;
-border-radius:12px;
-color:white;
-border-left:5px solid #00E5FF;
-margin-bottom:20px;">
-<h3>🔍 Upload one or multiple images to detect whether they are REAL or AI-generated (Deepfake).</h3>
-</div>
-""", unsafe_allow_html=True)
-
-# =============================
-# LOAD MODEL
-# =============================
-device = torch.device("cpu")
-model = models.resnet18()
-num_features = model.fc.in_features
-model.fc = torch.nn.Linear(num_features, 2)
-model.load_state_dict(torch.load("mini_deepfake_model.pth", map_location=device))
-model.eval()
-
+model = load_model()
 classes = ["Fake", "Real"]
 
+# -----------------------------
+# Face Detector (HF compatible)
+# -----------------------------
+haar_url = "https://raw.githubusercontent.com/opencv/opencv/master/data/haarcascades/haarcascade_frontalface_default.xml"
+haar_path = "haarcascade.xml"
+
+if not os.path.exists(haar_path):
+    data = requests.get(haar_url).content
+    with open(haar_path, "wb") as f:
+        f.write(data)
+
+face_cascade = cv2.CascadeClassifier(haar_path)
+
+# -----------------------------
+# Image Transform
+# -----------------------------
 transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
@@ -89,58 +49,51 @@ transform = transforms.Compose([
     )
 ])
 
-# FACE DETECTION
-face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+# -----------------------------
+# PREDICTION FUNCTION
+# -----------------------------
+def detect(image):
+    # Convert to PIL
+    img = Image.fromarray(image).convert("RGB")
 
-# =============================
-# UPLOAD SECTION (Combined)
-# =============================
-st.markdown("## 📤 Upload Image(s)")
-files = st.file_uploader("Select one or multiple images", type=["jpg", "jpeg", "png"], accept_multiple_files=True)
+    # FACE DETECTION
+    np_img = np.array(img)
+    gray = cv2.cvtColor(np_img, cv2.COLOR_RGB2GRAY)
+    faces = face_cascade.detectMultiScale(gray, 1.3, 5)
 
-if files:
-    for idx, file in enumerate(files):
-        st.markdown(f"### 🖼 Image #{idx+1}")
-        st.markdown("---")
+    # Draw face boxes
+    img_out = img.copy()
+    if len(faces) > 0:
+        draw = ImageDraw.Draw(img_out)
+        for (x, y, w, h) in faces:
+            draw.rectangle([x, y, x+w, y+h], outline="red", width=3)
 
-        img = Image.open(file).convert("RGB")
-        st.image(img, width=300)
+    # MODEL PREDICTION
+    img_t = transform(img).unsqueeze(0)
+    outputs = model(img_t)
+    probs = F.softmax(outputs, dim=1)
+    conf, pred_class = torch.max(probs, 1)
 
-        # FACE DETECTION
-        np_img = np.array(img)
-        gray = cv2.cvtColor(np_img, cv2.COLOR_RGB2GRAY)
-        faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+    label = classes[pred_class.item()]
+    confidence = float(conf.item() * 100)
 
-        if len(faces) > 0:
-            st.info(f"🧑 Faces detected: {len(faces)}")
+    result_text = f"Prediction: {label}\nConfidence: {confidence:.2f}%\nFaces detected: {len(faces)}"
 
-            draw = ImageDraw.Draw(img)
-            for (x, y, w, h) in faces:
-                draw.rectangle([x, y, x+w, y+h], outline="red", width=3)
-            st.image(img, width=300)
+    return img_out, result_text
 
-        # PREDICTION
-        with st.spinner("Analyzing..."):
-            img_t = transform(img).unsqueeze(0)
 
-            outputs = model(img_t)
-            probs = F.softmax(outputs, dim=1)
-            conf, pred_class = torch.max(probs, 1)
+# -----------------------------
+# GRADIO UI
+# -----------------------------
+demo = gr.Interface(
+    fn=detect,
+    inputs=gr.Image(type="numpy", label="Upload Image"),
+    outputs=[
+        gr.Image(label="Processed Image"),
+        gr.Textbox(label="Result")
+    ],
+    title= " Deepfake Detector ",
+    description="Upload an image to check if it's REAL or AI-generated (Deepfake)."
+)
 
-        label = classes[pred_class.item()]
-        confidence = conf.item() * 100
-
-        # DISPLAY RESULT
-        if confidence < 60:
-            st.warning(f"⚠ Low Confidence ({confidence:.2f}%) — Not Sure")
-        else:
-            if label == "Real":
-                st.success(f"✨ REAL IMAGE ({confidence:.2f}%)")
-            else:
-                st.error(f"🔥 FAKE / AI GENERATED ({confidence:.2f}%)")
-
-# =============================
-# FOOTER
-# =============================
-st.markdown("<h4 style='text-align:center;color:white;margin-top:50px;'>© 2025 Rahul Rajput | Deepfake Detector PRO+</h4>",
-            unsafe_allow_html=True)
+demo.launch()

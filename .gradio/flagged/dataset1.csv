@@ -1,0 +1,4 @@
+Upload Image,Processed Image,Result,timestamp
+.gradio\flagged\Upload Image\e5bd689629cfa44c465a\27fcb0a40e47d540f20797f85ca1983d.jpg,.gradio\flagged\Processed Image\4f27778e38873695c30c\image.webp,"Prediction: Fake
+Confidence: 89.21%
+Faces detected: 0",2025-11-14 21:54:41.374203
